@@ -37,8 +37,8 @@ const score = (p) => S.points.reduce((t, x) => t + (x.pid === p ? x.n : 0), 0);
 const classement = () => (S.joueurs || []).map((j) => ({ ...j, s: score(j.id) })).sort((a, b) => b.s - a.s || a.nom.localeCompare(b.nom));
 const maj = (o) => updateDoc(D(), o);
 const point = (id, pid, n, cat, t = '') => setDoc(D('points', id), { pid, n, cat, t, ts: Date.now() });
-const joue = (cle) => mem.lire('coup-' + cle);
-async function coup(cle, v) { mem.ecrire('coup-' + cle, String(v)); await setDoc(D('coups', `${cle}-${S.pid}`), { cle, pid: S.pid, v, ts: Date.now() }); }
+const joue = (cle) => mem.lire(`coup-${S.code}-${cle}`);
+async function coup(cle, v) { mem.ecrire(`coup-${S.code}-${cle}`, String(v)); await setDoc(D('coups', `${cle}-${S.pid}`), { cle, pid: S.pid, v, ts: Date.now() }); }
 
 let arrets = [], arretsPerso = [], arretBuzz = null, cleBuzz = '', persoPour = '';
 const suivre = (liste, ref, fn) => {
