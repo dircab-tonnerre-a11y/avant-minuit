@@ -4,6 +4,7 @@ import { getFirestore, connectFirestoreEmulator, doc, collection, setDoc, update
 import qrcode from './qrcode.js';
 import { config } from './config.js';
 import { MISSIONS, SABOTAGES, QUESTIONS_ECRIT, MOTS, IDEES_ANECDOTES, QUIZ } from './donnees.js';
+import { MORCEAUX, THEMES, CLASSIQUES, DROLES, LETTRES } from './extras.js';
 
 // ---------- outils ----------
 const $ = (s) => document.querySelector(s);
@@ -61,7 +62,8 @@ function entrer(code) {
     if (!j && avant && S.vue === 'jeu') S.vue = 'classement';
     if (S.so?.podium && !avantP) { S.vue = 'podium'; navigator.vibrate?.([100, 60, 300]); }
     if (!S.so?.podium && avantP && S.vue === 'podium') S.vue = 'salon';
-    ecouterBuzz(); peindre(); moteur();
+    if (j?.type !== 'blind') son.pause(); else if (estMJ()) preparer(j);
+    ecouterBuzz(); peindre(); rendreCopie(); moteur();
   });
   suivre(arrets, C('joueurs'), (s) => {
     S.joueurs = docs(s).sort((a, b) => a.ts - b.ts);
@@ -108,12 +110,13 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 function ecouterBuzz() {
   const j = S.so?.jeu;
-  const cle = j?.type === 'quiz' && j.phase === 'question' ? j.cle : '';
+  const cle = ['quiz', 'blind'].includes(j?.type) && j.phase === 'question' ? j.cle : '';
   if (cle === cleBuzz) return;
   cleBuzz = cle; arretBuzz?.(); arretBuzz = null; S.buzz = null; S.ui.rep = false;
   if (cle) arretBuzz = onSnapshot(D('buzz', cle), (s) => {
     const neuf = !S.buzz && s.exists();
     S.buzz = s.exists() ? s.data() : null;
+    if (neuf) son.pause(); // la musique s'arrête au premier buzz
     if (neuf) navigator.vibrate?.(S.buzz.pid === S.pid ? 300 : 60);
     peindre();
   }, () => {});
@@ -164,6 +167,69 @@ function questionPublique(jeu, i) {
   return { ...jeu, i, essai: 0, phase: 'question', cle: `${jeu.id}-${i}-0`, q: { t: q?.t || 'Question retirée', k: q?.k || '' }, choix: null, exclus: hors, rep: null };
 }
 
+// ---------- blind test : le son sort du téléphone du maître du jeu ----------
+const son = new Audio(); son.preload = 'auto';
+let sonDe = 0;
+const extraits = {};
+['play', 'pause', 'ended'].forEach((t) => son.addEventListener(t, () => peindre()));
+// Deezer répond en JSONP ; l'adresse d'un extrait expire, on la demande donc juste avant de jouer
+function extrait(id) {
+  const x = extraits[id];
+  if (x && Date.now() - x.ts < 600000) return x.p;
+  const p = new Promise((ok, ko) => {
+    const nomRappel = `dz${id}_${Date.now()}`, sc = document.createElement('script');
+    const fin = (u) => { clearTimeout(garde); delete window[nomRappel]; sc.remove(); if (u) ok(u); else { delete extraits[id]; ko(new Error('extrait')); } };
+    const garde = setTimeout(() => fin(''), 9000);
+    window[nomRappel] = (d) => fin(d?.preview);
+    sc.onerror = () => fin('');
+    sc.src = `https://api.deezer.com/track/${id}?output=jsonp&callback=${nomRappel}`;
+    document.head.append(sc);
+  });
+  extraits[id] = { ts: Date.now(), p };
+  return p;
+}
+function preparer(j) {
+  const id = j.ids[j.i];
+  if (j.ids[j.i + 1]) extrait(j.ids[j.i + 1]).catch(() => {});
+  if (sonDe === id) return;
+  sonDe = id; son.pause(); S.pret = false;
+  extrait(id).then((u) => { if (sonDe === id) { son.src = u; son.load(); S.pret = true; peindre(); } })
+    .catch(() => { if (sonDe === id) { S.pret = 'ko'; peindre(); } });
+}
+const morceau = (id) => MORCEAUX.find((m) => m[1] === id);
+const titreBlind = (j, i) => ({ ...j, i, essai: 0, phase: 'question', cle: `${j.id}-${i}-0`, exclus: [], rep: null });
+
+// ---------- baccalauréat ----------
+const SPRINT = 20; // secondes laissées aux autres quand quelqu'un a fini
+const simple = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/œ/g, 'oe').replace(/^\s*(l['’]|(le|la|les|un|une|des|du)\s+)/, '').replace(/[^a-z0-9]/g, '');
+// « La Rochelle » vaut en L pour une ville, mais « La tarte » ne vaut pas en L pour un dessert
+const commence = (v, lettre, cat) => simple(v).startsWith(lettre.toLowerCase()) || (/^(Ville|Personnage|Nom de groupe)/.test(cat) && !!simple(v) && v.trim().normalize('NFD')[0].toUpperCase() === lettre);
+const cleCopie = (j) => `copie-${S.code}-${j.cle}`;
+const copie = (j) => { try { return JSON.parse(mem.lire(cleCopie(j))) || []; } catch { return []; } };
+const envoyerCopie = (j, fini) => setDoc(D('coups', `${j.cle}-${S.pid}`), { cle: j.cle, pid: S.pid, v: JSON.stringify(copie(j)), fini, ts: Date.now() });
+let sprintVu = null, rendu = '';
+const restant = () => sprintVu ? Math.max(0, SPRINT - Math.floor((Date.now() - sprintVu.t) / 1000)) : SPRINT;
+// au premier « J'ai fini », chaque téléphone lance son compte à rebours, puis envoie la copie telle quelle
+function rendreCopie() {
+  const j = S.so?.jeu;
+  if (j?.type !== 'bac' || j.phase !== 'ecrire' || !j.sprint) { sprintVu = null; return; }
+  if (sprintVu?.cle !== j.cle) sprintVu = { cle: j.cle, t: Date.now() };
+  if (restant() || rendu === j.cle || !S.pid || !j.part.includes(S.pid)) return;
+  rendu = j.cle; envoyerCopie(j, true).catch(() => { rendu = ''; }); peindre();
+}
+function mancheBac(j, manche) {
+  const deja = S.so.lettres || [], reste = [...LETTRES].filter((l) => !deja.includes(l)), lettre = hasard(reste.length ? reste : [...LETTRES]);
+  const vues = S.so.bacCats || [], neuves = (l) => { const n = l.filter((c) => !vues.includes(c)); return melange(n.length >= 3 ? n : l).slice(0, 3); };
+  const cats = [...neuves(CLASSIQUES), ...neuves(DROLES)];
+  return maj({ lettres: [...deja, lettre], bacCats: [...vues, ...cats].slice(-18), jeu: { id: j.id, type: 'bac', part: j.part, phase: 'ecrire', manche, lettre, cats, cle: `${j.id}-m${manche}`, faits: [], sprint: 0 } });
+}
+// 10 points par réponse unique, 5 si quelqu'un a la même, 0 si vide ou refusée
+function notesBac(rep) {
+  const t = {};
+  rep.forEach(({ l }) => l.forEach((x) => { t[x.p] = (t[x.p] || 0) + (!x.ok ? 0 : l.some((y) => y !== x && y.ok && simple(y.v) === simple(x.v)) ? 5 : 10); }));
+  return t;
+}
+
 // ---------- moteur : tourne sur le téléphone du maître du jeu ----------
 let verrou = false, encore = false;
 async function moteur(force = false) {
@@ -207,6 +273,18 @@ async function moteur(force = false) {
         return await maj({ jeu: { ...j, phase: 'revele', intrus: pr.intrus, mots: pr.mots, pris, bons, compte } });
       }
     }
+    if (j.type === 'bac') {
+      if (j.phase !== 'ecrire') return;
+      const finis = cs.filter((c) => c.fini).map((c) => c.pid);
+      const ecoule = j.sprint ? Date.now() - j.sprint : 0;
+      if (force || finis.length >= j.part.length || ecoule > (SPRINT + 4) * 1000) {
+        if (force && !j.sprint) return await maj({ 'jeu.sprint': Date.now() });
+        const rep = j.cats.map((_, k) => ({ l: j.part.map((p) => { const c = cs.find((x) => x.pid === p); let v = ''; try { v = net(JSON.parse(c?.v || '[]')[k], 40); } catch { /* copie illisible */ } return { p, v, ok: commence(v, j.lettre, j.cats[k]) }; }) }));
+        return await maj({ jeu: { ...j, phase: 'corriger', c: 0, rep } });
+      }
+      if (finis.length !== j.faits.length || (finis.length && !j.sprint)) await maj({ 'jeu.faits': finis, 'jeu.sprint': j.sprint || Date.now(), 'jeu.premier': j.premier || finis[0] });
+      return;
+    }
     if (j.faits && faits.length !== j.faits.length) await maj({ 'jeu.faits': faits });
   } catch (err) { console.error(err); bulle('Petit souci de réseau, on réessaie'); }
   finally { verrou = false; if (encore) { encore = false; setTimeout(() => moteur(), 0); } }
@@ -244,7 +322,7 @@ const MASQUE = `<svg aria-hidden="true" viewBox="0 0 342 196" style="width:70%;a
 const V = {
   porte() {
     const invites = mem.lire('invites') || '';
-    return ['vert', `${VERRES}<h1>Avant minuit</h1><p>Cinq jeux, une seule table.</p>
+    return ['vert', `${VERRES}<h1>Avant minuit</h1><p>Sept jeux, une seule table.</p>
     <div class="carte"><label for="code">J'ai un code de soirée</label><input id="code" autocapitalize="characters" autocomplete="off" maxlength="5" placeholder="ABCDE"><button class="b" data-a="codeEntrer">Entrer</button></div>
     <div class="carte verte" style="border:2px solid #356353"><b>J'organise la soirée</b>
     <label for="hote">Mon prénom</label><input id="hote" autocomplete="off" value="${e(mem.lire('hote') || '')}">
@@ -256,7 +334,7 @@ const V = {
     const pris = Object.fromEntries(S.joueurs.map((j) => [j.id, j]));
     const noms = [...new Set([...(S.so.convives || []), ...S.joueurs.map((j) => j.nom)])];
     const c = S.ui.coul || 'rose', choisi = S.ui.nom;
-    return ['vert', `${VERRES}<h1>Avant minuit</h1><p>Cinq jeux, une seule table, un seul vainqueur.</p>
+    return ['vert', `${VERRES}<h1>Avant minuit</h1><p>Sept jeux, une seule table, un seul vainqueur.</p>
     <h2>Qui êtes-vous ?</h2><div class="trio">${noms.map((n) => `<button class="nom ${choisi === n ? 'oui' : ''}" aria-pressed="${choisi === n}" data-a="nom" data-n="${e(n)}">${e(n)}${pris[slug(n)] ? '<small>déjà là</small>' : ''}</button>`).join('')}</div>
     <label for="autre">Pas dans la liste ?<input id="autre" autocomplete="off" maxlength="20" placeholder="Votre prénom"></label>
     <h2>Votre couleur</h2><div class="couleurs">${Object.entries(COULEURS).map(([k, v]) => `<button aria-label="Couleur ${k}" aria-pressed="${k === c}" class="${k === c ? 'oui' : ''}" style="background:${v}" data-a="coul" data-c="${k}"></button>`).join('')}</div>
@@ -275,7 +353,7 @@ const V = {
   salon() {
     const cl = classement(), r = cl.findIndex((j) => j.id === S.pid), moi = cl[r], sab = S.so.sab, j = S.so.jeu;
     const nouv = S.points.filter((p) => p.t).slice(0, 4);
-    const noms = { ecrit: 'Qui a écrit ça ?', intrus: "L'Intrus", quiz: 'Le Grand Quiz 2026' };
+    const noms = { ecrit: 'Qui a écrit ça ?', intrus: "L'Intrus", quiz: 'Le Grand Quiz 2026', blind: 'Blind test', bac: 'Baccalauréat' };
     return ['vert', `<div class="tete" style="align-items:flex-end"><div><div style="font-weight:400">${new Date().getMonth() ? 'Minuit dans' : 'Il est minuit passé'}</div><div class="gros" style="font-size:38px" id="minuit">${minuit()}</div></div>
     <button class="b jaune" style="width:auto;min-height:46px;font-size:16px" data-a="aller" data-v="classement">${r + 1}${r ? 'e' : 'er'}, ${pluriel(moi?.s || 0, 'point')}</button></div>
     ${j ? `<button class="tuile" style="background:#fff4dc;color:#1c1410" data-a="aller" data-v="jeu"><span><b>${f(noms[j.type])}</b><span>La partie est en cours</span></span><span>Rejoindre</span></button>` : ''}
@@ -302,11 +380,21 @@ const V = {
     <h2>Lancer un jeu pour toute la table</h2>
     <button class="tuile" style="background:#ffc2d1" data-a="aller" data-v="choixEcrit"><span><b>Qui a écrit ça ?</b><span>Vous choisissez la question</span></span></button>
     <button class="tuile" style="background:#f6cf6b" data-a="intrusLancer"><span><b>L'Intrus</b><span>Trois manches, environ dix minutes</span></span></button>
+    <button class="tuile" style="background:#8fe0bd" data-a="aller" data-v="choixBlind"><span><b>Blind test</b><span>La musique sort de votre téléphone</span></span></button>
+    <button class="tuile" style="background:#fff;box-shadow:inset 0 0 0 2px #1c1410" data-a="bacLancer"><span><b>Baccalauréat</b><span>Une lettre, six catégories, trois manches</span></span></button>
     <div class="carte" style="background:#2340d8;color:#fff"><b class="gros" style="font-size:18px">Le Grand Quiz 2026</b><p class="petit">${reste} questions prêtes, et ${pluriel(n, 'anecdote')} des convives (${S.questions.filter((q) => !fin.includes(q.id)).length} pas encore posées)</p>
     <div class="trio">${[10, 20, 30].map((x) => `<button class="nom" data-a="quizLancer" data-n="${x}">${x}</button>`).join('')}</div></div>
     <h2>À l'approche de minuit</h2>
     ${S.so.podium ? '<button class="b vide" data-a="podium" data-o="0">Rouvrir les jeux</button>' : '<button class="b feu" data-a="podium" data-o="1">Révéler le podium à toute la table</button>'}
     <button class="lien" data-a="effacer">Effacer la soirée et toutes les réponses</button>`];
+  },
+  choixBlind() {
+    const th = S.ui.th || 'tout', faits = S.so.blindFaits || [], n = MORCEAUX.filter((m) => (th === 'tout' || m[0] === th) && !faits.includes(m[1])).length;
+    return ['menthe', `${tete('', 'mj', 'Maître du jeu')}<h1>Blind test</h1><p>L'extrait sort de votre téléphone. Montez le son, ou reliez-le à une enceinte. Les autres buzzent.</p>
+      <h2>Le thème</h2><div class="duo">${Object.entries(THEMES).map(([k, t]) => `<button class="nom ${th === k ? 'oui' : ''}" aria-pressed="${th === k}" data-a="theme" data-t="${k}">${t}</button>`).join('')}</div>
+      <p class="petit">${n} morceaux pas encore joués dans ce thème</p>
+      <h2>Combien de morceaux ?</h2><div class="trio">${[10, 15, 20].map((x) => `<button class="nom" data-a="blindLancer" data-n="${x}" ${n ? '' : 'disabled'}>${x}</button>`).join('')}</div>
+      <div class="carte"><p>Titre et interprète : 2 points. Un seul des deux : 1 point. Une erreur : 1 point de moins, et la musique reprend.</p><p class="petit">Vous pouvez jouer aussi : la réponse ne s'affiche qu'après un buzz.</p></div>`];
   },
   choixEcrit: () => ['rose', `${tete('', 'mj', 'Maître du jeu')}<h1>Quelle question ?</h1>
     <label for="perso">Écrire la vôtre<input id="perso" maxlength="120" autocomplete="off"></label><button class="b" data-a="ecritPerso">Lancer ma question</button>
@@ -387,6 +475,40 @@ const V = {
       ${pourMJ(b ? (S.ui.rep ? `<p>Réponse : <b>${f(rep?.r)}</b></p><div class="duo"><button class="b jaune" data-a="juge" data-o="1">Juste</button><button class="b clair" data-a="juge" data-o="0">Faux</button></div>` : '<button class="b jaune" data-a="voirRep">Voir la réponse</button><p class="petit">Si c\'est vous qui avez buzzé, répondez avant de regarder.</p>')
         : `<div class="duo">${rep?.c && !j.choix ? '<button class="b clair" data-a="choix">Donner 4 choix</button>' : ''}<button class="b vide" data-a="juge" data-o="rien">Personne ne sait</button></div>`)}`];
   },
+  blind(j) {
+    const b = S.buzz, exclu = j.exclus.includes(S.pid), m = estMJ() ? morceau(j.ids[j.i]) : null;
+    const haut = tete(`Morceau ${j.i + 1} sur ${j.ids.length}`);
+    if (j.phase === 'reponse') return ['menthe', `${haut}<h1>${f(j.rep.t)}</h1><div class="carte"><p class="gros" style="font-size:21px">${f(j.rep.a)}</p><b>${j.rep.p ? `${pluriel(j.rep.n, 'point')} pour ${e(nom(j.rep.p))}` : 'Personne ne marque'}</b></div>
+      ${pourMJ(`<button class="b" data-a="morceauSuivant">${j.i + 1 < j.ids.length ? 'Morceau suivant' : 'Terminer le blind test'}</button><button class="b vide" data-a="ecouter">${son.paused ? "Réécouter l'extrait" : 'Pause'}</button>`)}`];
+    const texte = !b ? 'Buzzer' : b.pid === S.pid ? 'À vous !' : e(nom(b.pid));
+    const lecteur = S.pret === 'ko' ? `<p>Cet extrait ne répond pas. Vérifiez le réseau, ou passez au suivant.</p><button class="b vide" data-a="reessayer">Réessayer</button>` : `<button class="b" data-a="ecouter" ${S.pret ? '' : 'disabled'}>${!S.pret ? 'Chargement…' : son.paused ? (son.currentTime > 0 && !son.ended ? 'Reprendre' : "Lancer l'extrait") : 'Pause'}</button>`;
+    return ['menthe', `${haut}<h1>Quel est ce morceau ?</h1><button class="buzzer sur-menthe" data-a="buzzer" ${b || exclu ? 'disabled' : ''}><span>${texte}</span></button>
+      <div class="carte"><p>${b ? (b.pid === S.pid ? 'Vous avez la main : le titre et l\'interprète ?' : `<b>${e(nom(b.pid))}</b> a la main et répond à voix haute.`) : exclu ? 'Vous avez déjà tenté votre chance.' : 'Tendez l\'oreille. Titre et interprète : 2 points.'}</p></div>
+      ${pourMJ(b ? (S.ui.rep ? `<p>${f(m?.[3])}, <b>${f(m?.[2])}</b></p><button class="b" data-a="jugeBlind" data-o="2">Titre et interprète : 2 points</button><div class="duo"><button class="b vide" data-a="jugeBlind" data-o="1">Un seul : 1 point</button><button class="b vide" data-a="jugeBlind" data-o="0">Faux</button></div>` : '<button class="b" data-a="voirRep">Voir la réponse</button><p class="petit">Si c\'est vous qui avez buzzé, répondez avant de regarder.</p>')
+        : `${lecteur}<button class="b vide" data-a="jugeBlind" data-o="rien">Personne ne sait</button>`)}`];
+  },
+  bac(j) {
+    const dedans = j.part.includes(S.pid), haut = tete(`Manche ${j.manche} sur 3`), lettre = `<div class="lettre" aria-label="Lettre ${j.lettre}">${j.lettre}</div>`;
+    if (j.phase === 'ecrire') {
+      const rendue = j.faits.includes(S.pid) || rendu === j.cle || S.ui.rendu === j.cle;
+      return ['ciel', `${haut}<div style="display:flex;gap:16px;align-items:center">${lettre}<div><h1 style="font-size:25px">Baccalauréat</h1><p class="petit">Tout doit commencer par ${j.lettre}.</p></div></div>
+      ${j.sprint ? `<div class="carte sombre" style="flex-direction:row;align-items:center;justify-content:space-between"><b>${j.premier ? `${e(nom(j.premier))} a fini !` : 'Dernières secondes !'}</b><span class="gros" id="compte"></span></div>` : ''}
+      ${!dedans ? '<p>La partie a commencé sans vous. Vous jouerez la prochaine !</p>' : rendue ? `<div class="carte"><p class="gros" style="font-size:22px">Copie rendue</p><p>On attend les autres.</p></div>`
+        : `${j.cats.map((c, k) => `<label for="bac${k}">${f(c)}<input id="bac${k}" data-bac="${k}" maxlength="40" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="${j.lettre}…"></label>`).join('')}<button class="b" data-a="bacFini">J'ai fini !</button><p class="petit">Le premier qui finit laisse ${SPRINT} secondes aux autres. Une case vide ne vaut rien, mais on peut finir quand même.</p>`}
+      ${pourMJ(j.sprint ? '' : '<button class="b vide" data-a="forcer">Lancer le compte à rebours</button>')}`];
+    }
+    if (j.phase === 'corriger') {
+      const l = j.rep[j.c].l, mj = estMJ();
+      return ['ciel', `${haut}<div style="display:flex;gap:16px;align-items:center">${lettre}<h1 style="font-size:24px">${f(j.cats[j.c])}</h1></div>
+      <div class="carte" style="gap:0">${l.map((x, k) => { const double = x.ok && l.some((y, q) => q !== k && y.ok && simple(y.v) === simple(x.v)); return `<div class="rang bacrep"><span><span class="petit">${e(nom(x.p))}</span><br><b class="${x.ok ? '' : 'barre-mot'}">${x.v ? f(x.v) : 'Rien'}</b></span>${mj && x.v ? `<button class="juge ${x.ok ? 'oui' : ''}" aria-pressed="${x.ok}" data-a="bacJuge" data-k="${k}">${x.ok ? (double ? '5' : '10') : 'Refusé'}</button>` : `<b>${x.ok ? (double ? '5' : '10') : '0'}</b>`}</div>`; }).join('')}</div>
+      <p class="petit">Réponse unique : 10. La même que quelqu'un d'autre : 5. Une réponse douteuse ? La table tranche.</p>
+      ${pourMJ(`<p class="petit">Touchez une note pour refuser ou accepter la réponse.</p><button class="b" data-a="bacSuite">${j.c + 1 < j.cats.length ? 'Catégorie suivante' : 'Voir le résultat'}</button>`)}`];
+    }
+    const cl = Object.entries(j.notes).sort((a, b) => b[1] - a[1]);
+    return ['ciel', `${haut}<h1>${cl[0][1] ? `${cl.filter((x) => x[1] === cl[0][1]).map((x) => e(nom(x[0]))).join(' et ')} ${cl.filter((x) => x[1] === cl[0][1]).length > 1 ? 'gagnent' : 'gagne'} la manche` : 'Personne ne gagne la manche'}</h1>
+      <div class="carte" style="gap:0">${cl.map(([p, n]) => `<div class="rang bacrep"><span><b>${e(nom(p))}</b><br><span class="petit">${n} au baccalauréat</span></span><b>${j.gains[p] ? '+' + pluriel(j.gains[p], 'point') : ''}</b></div>`).join('')}</div>
+      ${pourMJ(`<button class="b" data-a="bacManche">${j.manche < 3 ? 'Manche suivante' : 'Terminer'}</button>`)}`];
+  },
   podium() {
     const c = classement(), t = [];
     const best = (titre, motif, fn) => { const m = S.joueurs.map((j) => [j, fn(j.id)]).sort((a, b) => b[1] - a[1])[0]; if (m?.[1] > 0) { const ex = S.joueurs.filter((j) => fn(j.id) === m[1]); t.push([titre, motif(m[1]), ex.length > 2 ? `${ex.length} ex æquo` : ex.map((j) => j.nom).join(' et ')]); } };
@@ -397,6 +519,8 @@ const V = {
     best('Plume suspecte', (n) => `A trompé ${n} fois la table`, so('trompe'));
     best('Tête bien pleine', (n) => pluriel(n, 'bonne réponse').replace('bonne r', n > 1 ? 'bonnes r' : 'bonne r') + ' au quiz', nb('quiz'));
     best("Flair d'or", (n) => `${n} fois sur la bonne piste`, nb('trouve'));
+    best('Oreille absolue', (n) => `${pluriel(n, 'morceau').replace('morceaus', 'morceaux')} reconnu${n > 1 ? 's' : ''}`, nb('blind'));
+    best('Dictionnaire vivant', (n) => `${pluriel(n, 'point')} au baccalauréat`, so('bac'));
     const marche = (j, k, h, fond) => j ? `<div>${e(j.nom)}<div style="height:${h}px;background:${fond}"><span class="gros">${k}</span>${j.s} pts</div></div>` : '<div></div>';
     const ex = c.filter((j) => j.s === c[0]?.s);
     return ['orange', `${tete()}<h1>${ex.length > 1 ? `${ex.map((j) => e(j.nom)).join(' et ')} règnent sur 2027` : `${e(c[0]?.nom)} règne sur 2027`}</h1><p>Classement final, tous jeux confondus</p>
@@ -428,6 +552,10 @@ function peindre() {
   document.body.style.background = getComputedStyle(el).backgroundColor;
   for (const id in garde) { const i = document.getElementById(id); if (i) i.value = garde[id]; }
   if (meme && actif) { const i = document.getElementById(actif); if (i) { i.focus({ preventScroll: true }); if (sel) try { i.setSelectionRange(...sel); } catch { /* champ sans sélection */ } } }
+  const co = $('#compte'); if (co) co.textContent = restant();
+  // baccalauréat : on retrouve sa copie après un détour par le salon ou un rechargement
+  const jb = S.so?.jeu;
+  if (jb?.type === 'bac' && el.querySelector('[data-bac]')) { const c = copie(jb); el.querySelectorAll('[data-bac]').forEach((i) => { if (!i.value) i.value = c[i.dataset.bac] || ''; }); }
   if (!meme) window.scrollTo(0, 0);
 }
 let alerteHtml = '';
@@ -571,6 +699,46 @@ const A = {
     return maj({ jeu: exclus.length >= S.joueurs.length ? { ...j, phase: 'reponse', rep } : { ...j, exclus, essai, cle: `${j.id}-${j.i}-${essai}` } });
   },
   questionSuivante() { const j = S.so.jeu, i = j.i + 1; return i < j.ids.length ? maj({ jeu: questionPublique(j, i), quizFaits: [...(S.so.quizFaits || []), j.ids[i]] }) : maj({ jeu: null }); },
+  // blind test
+  theme: (d) => { S.ui.th = d.t; peindre(); },
+  async blindLancer(d) {
+    const th = S.ui.th || 'tout', faits = S.so.blindFaits || [];
+    const ids = melange(MORCEAUX.filter((m) => (th === 'tout' || m[0] === th) && !faits.includes(m[1])).map((m) => m[1])).slice(0, +d.n);
+    if (!ids.length) return bulle('Tous les morceaux de ce thème sont passés');
+    await maj({ jeu: titreBlind({ id: ident(), type: 'blind', ids }, 0), blindFaits: [...faits, ids[0]] });
+  },
+  ecouter() { if (!son.paused) return son.pause(); if (son.ended) son.currentTime = 0; return son.play().catch(() => bulle("L'extrait refuse de démarrer, touchez encore")); },
+  reessayer: () => { sonDe = 0; preparer(S.so.jeu); peindre(); },
+  async jugeBlind(d) {
+    const j = S.so.jeu, m = morceau(j.ids[j.i]), p = S.buzz?.pid, rep = { a: m[2], t: m[3], p: null, n: 0 };
+    if (d.o === 'rien') return maj({ jeu: { ...j, phase: 'reponse', rep } });
+    if (!p) return;
+    const n = +d.o;
+    if (n) { son.play().catch(() => {}); await point(j.cle, p, n, 'blind'); return maj({ jeu: { ...j, phase: 'reponse', rep: { ...rep, p, n } } }); }
+    const exclus = [...j.exclus, p], essai = j.essai + 1, fin = exclus.length >= S.joueurs.length;
+    if (!fin) son.play().catch(() => {});
+    await point(j.cle, p, -1, 'blind');
+    return maj({ jeu: fin ? { ...j, phase: 'reponse', rep } : { ...j, exclus, essai, cle: `${j.id}-${j.i}-${essai}` } });
+  },
+  morceauSuivant() { const j = S.so.jeu, i = j.i + 1; son.pause(); return i < j.ids.length ? maj({ jeu: titreBlind(j, i), blindFaits: [...(S.so.blindFaits || []), j.ids[i]] }) : maj({ jeu: null }); },
+  // baccalauréat
+  bacLancer: () => S.joueurs.length < 3 ? bulle('Il faut être au moins trois') : mancheBac({ id: ident(), part: S.joueurs.map((j) => j.id) }, 1),
+  bacFini() {
+    const j = S.so.jeu, vides = j.cats.filter((_, k) => !(copie(j)[k] || '').trim()).length;
+    const rendre = () => { S.ui.rendu = j.cle; const p = envoyerCopie(j, true); peindre(); return p; };
+    return vides ? confirmer(`Il vous reste ${vides} case${vides > 1 ? 's' : ''} vide${vides > 1 ? 's' : ''}. Rendre votre copie quand même ?`, 'Oui, je rends', rendre) : rendre();
+  },
+  bacJuge(d) { const j = S.so.jeu, rep = structuredClone(j.rep), x = rep[j.c].l[d.k]; x.ok = !x.ok; return maj({ 'jeu.rep': rep }); },
+  async bacSuite() {
+    const j = S.so.jeu;
+    if (j.c + 1 < j.cats.length) return maj({ 'jeu.c': j.c + 1 });
+    const notes = notesBac(j.rep), gains = {};
+    // points de la soirée : 4 au premier de la manche, 2 au deuxième, 1 au troisième (ex æquo compris)
+    Object.entries(notes).forEach(([p, n]) => { const rang = Object.values(notes).filter((x) => x > n).length; if (n && rang < 3) gains[p] = [4, 2, 1][rang]; });
+    await Promise.all(Object.entries(gains).map(([p, n]) => point(`${j.cle}-${p}`, p, n, 'bac')));
+    return maj({ jeu: { ...j, phase: 'resultat', notes, gains } });
+  },
+  bacManche: () => { const j = S.so.jeu; return j.manche < 3 ? mancheBac(j, j.manche + 1) : maj({ jeu: null }); },
   podium: (d) => d.o === '1' ? confirmer('Révéler le podium sur tous les téléphones ?', 'Révéler', () => maj({ podium: true, jeu: null })) : maj({ podium: false }),
   effacer: () => confirmer('Effacer définitivement la soirée, les scores et toutes les réponses, pour tout le monde ?', 'Tout effacer', async () => {
     for (const c of ['points', 'coups', 'questions', 'accusations', 'indices', 'buzz', 'prive', 'secrets']) await Promise.all((await getDocs(C(c))).docs.map((x) => deleteDoc(x.ref)));
@@ -583,10 +751,25 @@ document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-a]'); if (!b || b.disabled) return;
   const a = b.dataset.a, k = a + JSON.stringify(b.dataset);
   // double appui : on ignore le second pour les actions qui écrivent
-  if (!['cacher', 'voirMot', 'aller', 'suspect', 'oui', 'non'].includes(a)) { if (Date.now() - (recents[k] || 0) < 900) return; recents[k] = Date.now(); }
+  if (!['cacher', 'voirMot', 'aller', 'suspect', 'oui', 'non', 'bacJuge', 'ecouter', 'theme'].includes(a)) { if (Date.now() - (recents[k] || 0) < 900) return; recents[k] = Date.now(); }
   try { await A[a](b.dataset); } catch (err) { console.error(a, err); bulle(err.code === 'permission-denied' ? (a === 'creer' ? 'Firebase refuse : les règles Firestore ne sont pas encore publiées' : 'Action refusée : rouvrez la page') : 'Le réseau hésite, réessayez'); }
 });
+document.addEventListener('input', (ev) => {
+  const k = ev.target.dataset?.bac, j = S.so?.jeu; if (k === undefined || j?.type !== 'bac') return;
+  const c = copie(j); c[k] = ev.target.value; mem.ecrire(cleCopie(j), JSON.stringify(Array.from(c, (x) => x || '')));
+});
+// chaque case quittée est aussi sauvegardée en ligne, au cas où le téléphone s'endorme
+document.addEventListener('change', (ev) => { const j = S.so?.jeu; if (ev.target.dataset?.bac !== undefined && j?.type === 'bac' && j.phase === 'ecrire' && rendu !== j.cle && S.ui.rendu !== j.cle) envoyerCopie(j, false).catch(() => {}); });
+setInterval(() => { if (S.so?.jeu?.type !== 'bac' || !S.so.jeu.sprint) return; const c = $('#compte'); if (c) c.textContent = restant(); rendreCopie(); if (S.so.jeu.phase === 'ecrire' && Date.now() - S.so.jeu.sprint > (SPRINT + 4) * 1000) moteur(); }, 500);
 setInterval(() => { const m = $('#minuit'); if (m) m.textContent = minuit(); }, 10000);
+
+// ---------- styles des jeux ajoutés ----------
+document.head.append(Object.assign(document.createElement('style'), { textContent: `.menthe{background:#8fe0bd}.ciel{background:#bcd0ff}
+.sur-menthe::before{box-shadow:0 14px 0 #4fa583}
+.lettre{flex:none;width:92px;height:92px;border-radius:22px;background:#2340d8;color:#fff;display:grid;place-items:center;font:400 54px 'Dela Gothic One','Arial Black',sans-serif}
+.bacrep{border-color:#d9c49a;align-items:center}.bacrep:last-child{border:0}.barre-mot{text-decoration:line-through;opacity:.65}
+.juge{min-width:76px;min-height:44px;border-radius:22px;background:none;box-shadow:inset 0 0 0 2px #1c1410;padding:0 12px}.juge.oui{background:#1c1410;color:#fff4dc}
+#compte{font-size:34px}` }));
 
 // ---------- départ ----------
 const prefixe = new URLSearchParams(location.hash.slice(1));
