@@ -4,7 +4,7 @@ import { getFirestore, connectFirestoreEmulator, doc, collection, setDoc, update
 import qrcode from './qrcode.js';
 import { config } from './config.js';
 import { MISSIONS, SABOTAGES, QUESTIONS_ECRIT, MOTS, IDEES_ANECDOTES, QUIZ } from './donnees.js';
-import { MORCEAUX, THEMES, CLASSIQUES, DROLES, LETTRES } from './extras.js';
+import { MORCEAUX, THEMES, CLASSIQUES, DROLES, LETTRES, ROBOTS, REPONSES_ROBOTS, MOTS_ROBOTS } from './extras.js';
 
 // ---------- outils ----------
 const $ = (s) => document.querySelector(s);
@@ -52,7 +52,9 @@ const docs = (s) => s.docs.map((d) => ({ id: d.id, ...d.data() }));
 
 function entrer(code) {
   arrets.forEach((a) => a()); arrets = [];
-  S.code = code; S.so = undefined; S.joueurs = null;
+  arretsPerso.forEach((a) => a()); arretsPerso = []; persoPour = ''; arretBuzz?.(); arretBuzz = null; cleBuzz = '';
+  derniereVue = ''; // nouvelle soirée : on repart en haut de l'écran
+  Object.assign(S, { code, so: undefined, joueurs: null, pid: null, points: [], secret: null, accus: [], indices: [], mesq: [], coups: [], questions: [], buzz: null, ui: {} });
   mem.ecrire('code', code);
   suivre(arrets, D(), (s) => {
     const avant = S.so?.jeu?.id, avantP = S.so?.podium;
@@ -103,7 +105,7 @@ function ecouterPerso() {
     suivre(arretsPerso, C('coups'), (s) => { S.coups = docs(s).sort((a, b) => a.ts - b.ts); peindre(); moteur(); });
     suivre(arretsPerso, C('questions'), (s) => { S.questions = docs(s); peindre(); });
   }
-  suivre(arretsPerso, query(C('questions'), where('uid', '==', auth.currentUser.uid)), (s) => { S.mesq = docs(s); peindre(); });
+  suivre(arretsPerso, query(C('questions'), where('uid', '==', auth.currentUser.uid)), (s) => { S.mesq = docs(s).filter((q) => q.pid === S.pid); peindre(); });
   try { navigator.wakeLock?.request('screen').catch(() => {}); } catch { /* sans effet */ }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.pid) navigator.wakeLock?.request('screen').catch(() => {}); });
@@ -300,6 +302,51 @@ async function lancerManche(jeu, manche) {
   await b.commit();
 }
 
+// ---------- soirée d'essai : de faux convives, joués par le téléphone du maître du jeu ----------
+const robots = () => (S.joueurs || []).filter((j) => j.robot);
+let agenda = {};
+// chaque action est programmée une seule fois, après un délai au hasard (en secondes)
+function bientot(cle, min, max, fn) {
+  const t = Date.now();
+  if (agenda[cle] === undefined) agenda[cle] = t + (min + Math.random() * (max - min)) * 1000;
+  if (agenda[cle] === true || t < agenda[cle]) return;
+  agenda[cle] = true;
+  Promise.resolve(fn()).catch((err) => console.warn('robot', cle, err.code || err.message));
+}
+const coupRobot = (cle, pid, v, plus = {}) => setDoc(D('coups', `${cle}-${pid}`), { cle, pid, v, ts: Date.now(), ...plus });
+function animerRobots() {
+  if (!S.so?.test || !estMJ()) return;
+  const j = S.so.jeu, rs = robots(), sab = S.so.sab;
+  const autre = (p, liste) => hasard(liste.filter((x) => x !== p));
+  if (j) for (const b of rs) {
+    const k = `${j.cle}-${j.phase}-${b.id}`;
+    if (j.type === 'ecrit' && j.phase === 'ecrire') bientot(k, 3, 9, () => coupRobot(j.cle, b.id, hasard(REPONSES_ROBOTS.filter((x) => !S.coups.some((c) => c.v === x)))));
+    if (j.type === 'ecrit' && j.phase === 'deviner') bientot(k, 3, 8, async () => { const { auteurs } = (await getDoc(D('prive', j.id))).data(); if (auteurs[j.i] !== b.id) await coupRobot(j.cle, b.id, autre(b.id, j.part)); });
+    if (j.type === 'intrus' && j.phase === 'mot' && j.ordre.find((p) => !j.faits.includes(p)) === b.id) bientot(k, 2, 4, () => coupRobot(j.cle, b.id, 1));
+    if (j.type === 'intrus' && j.phase === 'vote') bientot(k, 4, 9, () => coupRobot(j.cle, b.id, autre(b.id, j.part)));
+    if (['quiz', 'blind'].includes(j.type) && j.phase === 'question' && !S.buzz && !j.exclus.includes(b.id)) bientot(k, 14, 40, () => S.buzz ? null : setDoc(D('buzz', j.cle), { pid: b.id, ts: Date.now() }));
+    if (j.type === 'bac' && j.phase === 'ecrire') {
+      const rendre = () => S.coups.some((c) => c.cle === j.cle && c.pid === b.id) ? null : coupRobot(j.cle, b.id, JSON.stringify(j.cats.map(() => Math.random() < .12 ? '' : hasard(MOTS_ROBOTS[j.lettre]))), { fini: true });
+      if (j.sprint) bientot(k + 's', 3, 14, rendre); else bientot(k, 60, 100, rendre);
+    }
+  }
+  if (sab?.phase === 'jeu') {
+    for (const b of rs) bientot(`${sab.id}-v-${b.id}`, 10, 30, () => coupRobot('sab', b.id, JSON.stringify(melange(S.joueurs.map((x) => x.id).filter((x) => x !== b.id)).slice(0, 2))));
+    // si vous êtes saboteur, votre complice ne fait qu'un sabotage et vous laisse les autres
+    sab.liste.slice(0, S.secret?.sab?.id === sab.id ? 1 : 2).forEach((i, n) => bientot(`${sab.id}-f-${i}`, 12 + n * 20, 20 + n * 20, async () => {
+      const { duo } = (await getDoc(D('prive', 'sab'))).data();
+      if (!S.indices.some((x) => x.idx === i)) await setDoc(D('indices', 'sab-' + i), { idx: i, quoi: SABOTAGES[i][1], qui: indiceSurDuo(duo), ts: Date.now() });
+    }));
+  }
+  if (S.vue === 'missions') bientot('accuse', 9, 12, () => { const b = hasard(rs); return addDoc(C('accusations'), { de: b.id, contre: S.pid, t: 'Vous essayez de nous faire dire quelque chose, bip', statut: 'attente', ts: Date.now() }); });
+  for (const a of S.accus) if (a.statut === 'attente' && rs.some((b) => b.id === a.contre)) bientot('rep-' + a.id, 3, 5, async () => {
+    const vrai = Math.random() < .5;
+    await updateDoc(D('accusations', a.id), { statut: vrai ? 'vrai' : 'faux' });
+    await point(`a-${a.id}`, a.de, vrai ? 2 : -1, vrai ? 'limier' : 'rate', vrai ? `${nom(a.de)} a démasqué ${nom(a.contre)}` : '');
+  });
+}
+setInterval(animerRobots, 700);
+
 // ---------- vues ----------
 const tete = (droite = '', retour = 'salon', mot = 'Le salon') => `<div class="tete"><button class="lien" data-a="aller" data-v="${retour}">${mot}</button><span>${f(droite)}</span></div>`;
 const minuit = () => {
@@ -327,7 +374,7 @@ const V = {
     <div class="carte verte" style="border:2px solid #356353"><b>J'organise la soirée</b>
     <label for="hote">Mon prénom</label><input id="hote" autocomplete="off" value="${e(mem.lire('hote') || '')}">
     <label for="invites">Prénoms des autres convives, séparés par des virgules</label><textarea id="invites">${e(invites)}</textarea>
-    <button class="b jaune" data-a="creer">Créer la soirée</button></div>`];
+    <button class="b jaune" data-a="creer">Créer la soirée</button><button class="b vide" data-a="essai">Essayer seul, avec de faux convives</button></div>`];
   },
   perdu: () => ['vert', `<div class="attente" style="display:grid;gap:16px"><h1>Soirée introuvable</h1><p>Le code ${e(S.code)} ne correspond à aucune soirée.</p><button class="b jaune" data-a="quitter">Saisir un autre code</button></div>`],
   accueil() {
@@ -374,7 +421,8 @@ const V = {
     <div class="carte verte"><b>Pour rejoindre : code ${S.code}</b><div class="qr">${qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true })}</div><button class="b clair" data-a="partager" data-l="${e(lien)}">Envoyer le lien</button>
     <p class="petit">${pluriel(S.joueurs.length, 'convive')} sur ${S.so.convives?.length || '?'} : ${S.joueurs.map((j) => e(j.nom)).join(', ')}</p></div>
     <h2>Toute la soirée</h2>
-    ${!sab ? `<button class="b" data-a="sabLancer">Lancer le Saboteur (à ${S.joueurs.length})</button><p class="petit">À lancer quand tout le monde est arrivé. Le tirage reste secret, même pour vous.</p>`
+    ${S.so.test && sab?.phase !== 'jeu' ? `<div class="duo"><button class="b" data-a="sabLancer" data-r="s">Le Saboteur, en saboteur</button><button class="b vide" data-a="sabLancer" data-r="e">Le Saboteur, en enquêteur</button></div><p class="petit">Ce soir, ce sera tiré au sort. Ici, vous pouvez essayer les deux rôles.</p>`
+      : !sab ? `<button class="b" data-a="sabLancer">Lancer le Saboteur (à ${S.joueurs.length})</button><p class="petit">À lancer quand tout le monde est arrivé. Le tirage reste secret, même pour vous.</p>`
       : sab.phase === 'jeu' ? `<div class="duo"><button class="b vide" data-a="sabIndice">Envoyer un indice</button><button class="b" data-a="sabFin">Clore le vote</button></div><p class="petit">${S.coups.filter((c) => c.cle === 'sab').length} votes enregistrés. Prévenez la table avant de clore, vers 23 h 30.</p>`
         : `<p>Le Saboteur est terminé.</p>`}
     <h2>Lancer un jeu pour toute la table</h2>
@@ -386,7 +434,8 @@ const V = {
     <div class="trio">${[10, 20, 30].map((x) => `<button class="nom" data-a="quizLancer" data-n="${x}">${x}</button>`).join('')}</div></div>
     <h2>À l'approche de minuit</h2>
     ${S.so.podium ? '<button class="b vide" data-a="podium" data-o="0">Rouvrir les jeux</button>' : '<button class="b feu" data-a="podium" data-o="1">Révéler le podium à toute la table</button>'}
-    <button class="lien" data-a="effacer">Effacer la soirée et toutes les réponses</button>`];
+    ${S.so.test ? '' : `${S.so.jeu ? '' : '<h2>Avant la fête</h2><button class="b vide" data-a="essai">Essayer seul, avec de faux convives</button><p class="petit">Une soirée à part : rien de ce que vous y ferez ne compte ici.</p>'}
+    <button class="lien" data-a="effacer">Effacer la soirée et toutes les réponses</button>`}`];
   },
   choixBlind() {
     const th = S.ui.th || 'tout', faits = S.so.blindFaits || [], n = MORCEAUX.filter((m) => (th === 'tout' || m[0] === th) && !faits.includes(m[1])).length;
@@ -543,6 +592,8 @@ function peindre() {
   if (v === 'mj' && !estMJ()) v = 'salon';
   let cl, html;
   try { [cl, html] = V[v](); } catch (err) { console.error(err); return; }
+  if (S.so?.test && S.pid) html = `<div class="essai"><b>Soirée d'essai</b><button data-a="finEssai">Terminer</button></div>${html}`;
+  html = html.replace(/ ([?!:»])(?=[\s<])/g, '\u00a0$1'); // jamais de ponctuation seule en début de ligne
   if (html === dernier) return;
   const el = $('#ecran'), cle = v + (v === 'jeu' ? S.so.jeu?.cle + S.so.jeu?.phase : ''), meme = cle === derniereVue;
   const garde = {}, actif = document.activeElement?.id;
@@ -584,6 +635,17 @@ async function sinscrire(n, coul, reprise) {
   mem.ecrire('pid-' + S.code, p);
   S.vue = reprise ? 'salon' : 'anecdotes'; reconnaitre(); peindre();
 }
+const nouveauCode = () => Array.from(crypto.getRandomValues(new Uint8Array(5)), (x) => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[x % 24]).join('');
+async function tirerDuo(duo) {
+      const id = ident(), liste = melange(SABOTAGES.map((_, i) => i)).slice(0, 3), b = writeBatch(db);
+      b.set(D('secrets', duo[0]), { sab: { id, complice: duo[1] } }, { merge: true }); b.set(D('secrets', duo[1]), { sab: { id, complice: duo[0] } }, { merge: true });
+      b.set(D('prive', 'sab'), { duo }); b.update(D(), { sab: { id, phase: 'jeu', liste } }); await b.commit(); bulle('Les rôles sont distribués'); allerA('saboteur');
+}
+async function vider() {
+  for (const c of ['points', 'coups', 'questions', 'accusations', 'indices', 'buzz', 'prive', 'secrets']) await Promise.all((await getDocs(C(c))).docs.map((x) => deleteDoc(x.ref)));
+  await Promise.all(S.joueurs.filter((j) => j.id !== S.pid).map((j) => deleteDoc(D('joueurs', j.id))));
+  await deleteDoc(D());
+}
 async function lancerEcrit(q) {
   if (S.joueurs.length < 3) return bulle('Il faut être au moins trois');
   const id = ident();
@@ -595,10 +657,27 @@ const A = {
   non: () => { suite = null; alerter(''); alerter(); },
   codeEntrer: () => { const c = val('code').trim().toUpperCase(); if (c.length < 4) return bulle('Le code fait cinq lettres'); entrer(c); },
   quitter: () => { arrets.forEach((a) => a()); arretsPerso.forEach((a) => a()); arrets = []; arretsPerso = []; persoPour = ''; S.code = null; S.pid = null; mem.ecrire('code', ''); history.replaceState(null, '', location.pathname); peindre(); },
+  async essai() {
+    const n = net(S.pid ? nom(S.pid) : val('hote'), 20); if (!slug(n)) return bulle('Il me faut votre prénom');
+    const vrai = S.so && S.pid ? S.code : '', code = nouveauCode(), moi = slug(n), uid = auth.currentUser.uid, t = Date.now(), b = writeBatch(db);
+    b.set(doc(db, 'soirees', code), { mj: moi, test: true, convives: [n, ...ROBOTS.map((x) => x.nom)], cree: t, jeu: null, podium: false });
+    b.set(doc(db, 'soirees', code, 'joueurs', moi), { nom: n, coul: 'jaune', uid, ts: t });
+    ROBOTS.forEach((x, i) => b.set(doc(db, 'soirees', code, 'joueurs', slug(x.nom)), { nom: x.nom, coul: x.coul, uid, ts: t + i + 1, robot: true }));
+    ROBOTS.forEach((x) => b.set(doc(collection(db, 'soirees', code, 'questions')), { t: `Qui, à cette table, ${x.anecdote} ?`, r: x.nom, pid: slug(x.nom), uid, ts: t }));
+    await b.commit();
+    mem.ecrire('vrai', vrai); mem.ecrire('pid-' + code, moi); agenda = {};
+    S.vue = 'mj'; history.replaceState(null, '', '?s=' + code); entrer(code);
+  },
+  finEssai: () => confirmer("Terminer l'essai ? Tout ce qui vient d'être joué sera effacé. Votre vraie soirée n'est pas touchée.", "Terminer l'essai", async () => {
+    await vider();
+    const vrai = mem.lire('vrai'); mem.ecrire('vrai', '');
+    if (!vrai) return A.quitter();
+    S.vue = 'mj'; history.replaceState(null, '', '?s=' + vrai); entrer(vrai);
+  }),
   async creer() {
     const n = net(val('hote'), 20); if (!slug(n)) return bulle('Il me faut votre prénom');
     const liste = [n, ...val('invites').split(',').map((x) => net(x, 20)).filter((x) => slug(x))];
-    const code = Array.from(crypto.getRandomValues(new Uint8Array(5)), (x) => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[x % 24]).join('');
+    const code = nouveauCode();
     S.code = code; mem.ecrire('hote', n); mem.ecrire('invites', liste.slice(1).join(', ')); mem.ecrire('pid-' + code, slug(n));
     const b = writeBatch(db);
     b.set(doc(db, 'soirees', code), { mj: slug(n), convives: [...new Set(liste)], cree: Date.now(), jeu: null, podium: false });
@@ -642,13 +721,12 @@ const A = {
   },
   async nier(d) { const a = S.accus.find((x) => x.id === d.id); await updateDoc(D('accusations', d.id), { statut: 'faux' }); await point(`a-${d.id}`, a.de, -1, 'rate'); },
   // saboteur
-  sabLancer() {
+  async sabLancer(d) {
     if (S.joueurs.length < 4) return bulle('Il faut être au moins quatre');
+    if (S.so.test) { await Promise.all(S.indices.map((i) => deleteDoc(D('indices', i.id)))); await Promise.all(S.coups.filter((c) => c.cle === 'sab').map((c) => deleteDoc(D('coups', c.id)))); mem.ecrire(`coup-${S.code}-sab`, '[]'); return tirerDuo(d.r === 's' ? [S.pid, hasard(robots()).id] : melange(robots().map((b) => b.id)).slice(0, 2)); }
     const absents = (S.so.convives || []).filter((n) => !J(slug(n)));
     return confirmer(absents.length ? `Pas encore arrivés : ${absents.join(', ')}. Ils ne pourront pas être saboteurs. Lancer quand même ?` : 'Tout le monde est là. Tirer les deux saboteurs au sort ?', 'Tirer au sort', async () => {
-      const duo = melange(S.joueurs.map((j) => j.id)).slice(0, 2), id = ident(), liste = melange(SABOTAGES.map((_, i) => i)).slice(0, 3), b = writeBatch(db);
-      b.set(D('secrets', duo[0]), { sab: { id, complice: duo[1] } }, { merge: true }); b.set(D('secrets', duo[1]), { sab: { id, complice: duo[0] } }, { merge: true });
-      b.set(D('prive', 'sab'), { duo }); b.update(D(), { sab: { id, phase: 'jeu', liste } }); await b.commit(); bulle('Les rôles sont distribués'); allerA('saboteur');
+      return tirerDuo(melange(S.joueurs.map((j) => j.id)).slice(0, 2));
     });
   },
   sabFait: (d) => confirmer(`« ${SABOTAGES[d.i][0]} » : c'est fait ? Un indice partira chez les enquêteurs.`, "C'est fait", () => setDoc(D('indices', 'sab-' + d.i), { idx: +d.i, quoi: SABOTAGES[d.i][1], qui: indiceSurDuo([S.pid, S.secret.sab.complice]), ts: Date.now() })),
@@ -741,9 +819,7 @@ const A = {
   bacManche: () => { const j = S.so.jeu; return j.manche < 3 ? mancheBac(j, j.manche + 1) : maj({ jeu: null }); },
   podium: (d) => d.o === '1' ? confirmer('Révéler le podium sur tous les téléphones ?', 'Révéler', () => maj({ podium: true, jeu: null })) : maj({ podium: false }),
   effacer: () => confirmer('Effacer définitivement la soirée, les scores et toutes les réponses, pour tout le monde ?', 'Tout effacer', async () => {
-    for (const c of ['points', 'coups', 'questions', 'accusations', 'indices', 'buzz', 'prive', 'secrets']) await Promise.all((await getDocs(C(c))).docs.map((x) => deleteDoc(x.ref)));
-    const js = S.joueurs.filter((j) => j.id !== S.pid); await Promise.all(js.map((j) => deleteDoc(D('joueurs', j.id))));
-    await deleteDoc(D()); A.quitter();
+    await vider(); A.quitter();
   })
 };
 const recents = {};
@@ -769,7 +845,8 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 .lettre{flex:none;width:92px;height:92px;border-radius:22px;background:#2340d8;color:#fff;display:grid;place-items:center;font:400 54px 'Dela Gothic One','Arial Black',sans-serif}
 .bacrep{border-color:#d9c49a;align-items:center}.bacrep:last-child{border:0}.barre-mot{text-decoration:line-through;opacity:.65}
 .juge{min-width:76px;min-height:44px;border-radius:22px;background:none;box-shadow:inset 0 0 0 2px #1c1410;padding:0 12px}.juge.oui{background:#1c1410;color:#fff4dc}
-#compte{font-size:34px}` }));
+#compte{font-size:34px}
+.essai{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#1c1410;color:#fff4dc;border-radius:16px;padding:4px 6px 4px 16px;font-size:15px;box-shadow:0 0 0 2px #fff4dc}.essai button{min-height:40px;padding:0 16px;border-radius:12px;background:#f6cf6b;color:#1c1410;font-size:15px}` }));
 
 // ---------- départ ----------
 const prefixe = new URLSearchParams(location.hash.slice(1));

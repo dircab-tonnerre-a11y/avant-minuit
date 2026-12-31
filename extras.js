@@ -101,3 +101,22 @@ export const THEMES = { tout: 'Mélange', fr: 'Chanson française', monde: 'Tube
 export const CLASSIQUES = ['Prénom', 'Animal', 'Ville ou pays', 'Métier', 'Fruit ou légume', 'Vêtement ou accessoire', 'Sport ou loisir', 'Plat ou dessert', 'Personnage de film ou de dessin animé', 'Célébrité'];
 export const DROLES = ['Cadeau de Noël raté', 'Excuse pour arriver en retard', "Chose qu'on perd tout le temps", 'Résolution pour 2027', "Mot qu'un dinosaure dirait", 'Nom de groupe de rock inventé', "Chose qu'on ne met pas dans une raclette", 'Bruit agaçant', "Objet inutile qu'on garde quand même", 'Super-pouvoir décevant', "Chose qu'on trouve sous un canapé", 'Ce que Papi raconte à chaque repas', 'Insulte de pirate', "Raison de se lever la nuit"];
 export const LETTRES = 'ABCDEFGHILMNOPRSTV';
+
+// Soirée d'essai : les faux convives
+export const ROBOTS = [
+  { nom: 'Robot Ada', coul: 'rose', anecdote: 'a déjà mangé une pile par gourmandise' },
+  { nom: 'Robot Bix', coul: 'bleue', anecdote: "s'est déjà marié avec un grille-pain" },
+  { nom: 'Robot Cléo', coul: 'verte', anecdote: 'a peur des escaliers' },
+  { nom: 'Robot Dino', coul: 'orange', anecdote: 'dort avec une veilleuse en forme de prise' }
+];
+export const REPONSES_ROBOTS = [
+  "Le jour où l'on m'a débranché au milieu d'une phrase", 'Bip. Je préfère ne pas en parler.', "J'ai confondu le lave-vaisselle avec ma cousine", 'Une mise à jour de 47 minutes, devant tout le monde',
+  "J'ai dit « je t'aime » à une enceinte connectée", 'Quand le chat est parti assis sur mon aspirateur', 'Trois heures à chercher mes lunettes. Je suis un robot.', "J'ai répondu « vous aussi » à « bon anniversaire »"
+];
+export const MOTS_ROBOTS = {
+  A: ['Abricot', 'Autruche', 'Avion', 'Armoire'], B: ['Banane', 'Baleine', 'Boulanger', 'Bidule'], C: ['Citron', 'Chameau', 'Chaussette', 'Casserole'], D: ['Datte', 'Dromadaire', 'Dentiste', 'Domino'],
+  E: ['Endive', 'Escargot', 'Électricien', 'Écharpe'], F: ['Fraise', 'Fourmi', 'Facteur', 'Fourchette'], G: ['Groseille', 'Girafe', 'Garagiste', 'Guirlande'], H: ['Haricot', 'Hérisson', 'Horloger', 'Hamac'],
+  I: ['Igname', 'Iguane', 'Infirmier', 'Imperméable'], L: ['Litchi', 'Lama', 'Libraire', 'Lampe'], M: ['Mangue', 'Marmotte', 'Maçon', 'Moustache'], N: ['Navet', 'Narval', 'Notaire', 'Nappe'],
+  O: ['Orange', 'Otarie', 'Opticien', 'Oreiller'], P: ['Poireau', 'Pingouin', 'Plombier', 'Parapluie'], R: ['Radis', 'Renard', 'Relieur', 'Radiateur'], S: ['Salsifis', 'Sardine', 'Serrurier', 'Saladier'],
+  T: ['Tomate', 'Tortue', 'Tapissier', 'Trottinette'], V: ['Vanille', 'Vache', 'Vétérinaire', 'Valise']
+};
